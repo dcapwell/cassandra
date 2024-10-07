@@ -37,5 +37,13 @@ public class HarryOnAccordTopologyMixupTest extends HarryTopologyMixupTest
 //        builder.withSeed(3449446918502811623L); // 1 down node causes Accord to timeout requests... which is matching what we see in Benchmarks
 //        builder.withSeed(3449445670822319918L); // Host replacement of 2 (node5 start) timeout... logs spam errors in accord.impl.progresslog.DefaultProgressLog$RunInvoker.accept(DefaultProgressLog.java:484)
 //        builder.withSeed(3449445250539969843L); // looks to be the same as above...
+
+        // After rebase: Oct 4
+//        builder.withSeed(3449221210991738473L); // ReadTimeout with 1 down node
+//        builder.withSeed(3449223544064451028L); // ReadTimeout with 1 down node
+//        builder.withSeed(3449224683126515267L); // WriteTimeout with 1 down node
+//        builder.withSeed(3449223843902494910L); // TCM fail to fetch epochs; likely TriggerSnapshot related... Unable to process Transformation from epoch 43 (requested 41 -> 9223372036854775807; first epoch 41): Rejected{code=INVALID, reason='Rejecting this plan as the node NodeId{id=4} is in state null'}
+//        builder.withSeed(3449217923606724524L); // can't host replace node2 with node6, accord bootstrap is failing
+//        builder.withSeed(3449210020512336261L); // rdar://137310959 (CEP-15: Accord - When restarting a node that has seen other nodes leave the cluster, the startup attempts to access AccordService before it is ready)
     }
 }
