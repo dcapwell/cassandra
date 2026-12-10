@@ -76,7 +76,7 @@ The design introduces three components:
 A new `PROXY` permission is added to Cassandra's permission enum. It is applicable to the `ROLE` resource (both individual roles and `ALL ROLES`).
 
 ```sql
--- Grant proxy_svc the ability to execute as any role
+-- Grant proxy_svc the ability to execute as any non-superuser role
 GRANT PROXY ON ALL ROLES TO proxy_svc;
 
 -- Grant proxy_svc the ability to execute as a specific role only
@@ -89,7 +89,9 @@ REVOKE PROXY ON ROLE alice FROM proxy_svc;
 LIST ALL PERMISSIONS OF proxy_svc;
 ```
 
-This follows the same pattern as existing permissions on the ROLE resource (`ALTER`, `DROP`, `AUTHORIZE`, `DESCRIBE`). The hierarchical semantics work naturally: granting on `ALL ROLES` allows proxying to any **non-superuser** role; granting on a specific `ROLE` restricts to that target only. Superuser targets are excluded from `ALL ROLES` and require an explicit per-role grant.
+Unlike `ALTER`, `DROP`, `AUTHORIZE`, and `DESCRIBE` on the `ROLE` resource, `PROXY` must be granted explicitly by name with `GRANT PROXY ON ALL ROLES TO <role>` or `GRANT PROXY ON ROLE <target> TO <role>`. `GRANT ALL` excludes `PROXY`, granting every other applicable permission on the role resource. `CREATE ROLE` also excludes `PROXY` from automatic creator grants; the creator still receives `ALTER`, `DROP`, `AUTHORIZE`, and `DESCRIBE` on the new role. `REVOKE ALL` does revoke `PROXY`, so `GRANT ALL` and `REVOKE ALL` are not symmetric for `PROXY`. On `REVOKE ALL`, Cassandra removes `PROXY` only if the caller holds `PROXY` on the same resource. Superusers always satisfy this check, while non-superusers without `PROXY` revoke the other permissions and leave `PROXY` intact. `LIST ALL PERMISSIONS OF <role>` includes `PROXY` grants, and `LIST PROXY [PERMISSION] [ON <resource>] [OF <role>] [NORECURSIVE]` filters for `PROXY` grants only.
+
+The hierarchical semantics work naturally: granting on `ALL ROLES` allows proxying to any **non-superuser** role; granting on a specific `ROLE` restricts to that target only. Superuser targets are excluded from `ALL ROLES` and require an explicit per-role grant.
 
 ### Request Flow
 
@@ -198,7 +200,7 @@ The check at request time is therefore:
 Added to the `permission` grammar production:
 
 ```bnf
-permission ::= CREATE | ALTER | DROP | SELECT | MODIFY | AUTHORIZE | DESCRIBE | EXECUTE | PROXY
+permission ::= CREATE | ALTER | DROP | SELECT | MODIFY | AUTHORIZE | DESCRIBE | EXECUTE | UNMASK | SELECT_MASKED | PROXY
 ```
 
 **New grant/revoke syntax (follows existing patterns):**
