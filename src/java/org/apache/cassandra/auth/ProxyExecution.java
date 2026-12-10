@@ -26,6 +26,7 @@ import java.util.Map;
 import com.google.common.net.InetAddresses;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
+import org.apache.cassandra.db.guardrails.Guardrails;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.exceptions.UnauthorizedException;
 import org.apache.cassandra.service.ClientState;
@@ -58,8 +59,20 @@ public final class ProxyExecution
             return state;
 
         RoleResource target = RoleResource.role(targetName);
-        if (!caller.hasPermission(Permission.PROXY, target))
-            throw new ProxyUnauthorizedException(targetName, String.format("Role '%s' is not authorized to proxy as '%s'", callerName, targetName));
+        if (!caller.isSuper())
+        {
+            if (Roles.hasSuperuserStatus(target))
+            {
+                if (!caller.getUser().getPermissions(target).contains(Permission.PROXY))
+                    throw new ProxyUnauthorizedException(targetName, String.format("Role '%s' is not authorized to proxy as '%s'", callerName, targetName));
+
+                Guardrails.proxySuperuserEnabled.ensureEnabled(caller);
+            }
+            else if (!caller.hasPermission(Permission.PROXY, target))
+            {
+                throw new ProxyUnauthorizedException(targetName, String.format("Role '%s' is not authorized to proxy as '%s'", callerName, targetName));
+            }
+        }
 
         if (!DatabaseDescriptor.getRoleManager().isExistingRole(target))
             throw new ProxyUnauthorizedException(targetName, String.format("Role '%s' does not exist", targetName));
