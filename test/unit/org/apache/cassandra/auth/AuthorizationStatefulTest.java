@@ -78,12 +78,14 @@ public class AuthorizationStatefulTest extends CQLTester
     private static final String WRITTEN_VAL = "written";
     private static final String ROLE_A = "role_a";
     private static final String ROLE_B = "role_b";
-    private static final List<String> ALL_ROLES = List.of(USER, ROLE_A, ROLE_B);
-    private static final List<String> LOGIN_ROLES = List.of(USER, ROLE_A);
+    private static final String SU_ROLE = "su_role";
+    private static final List<String> ALL_ROLES = List.of(USER, ROLE_A, ROLE_B, SU_ROLE);
+    private static final List<String> LOGIN_ROLES = List.of(USER, ROLE_A, SU_ROLE);
     private static final List<IResource> ALL_RESOURCES = List.of(
         DataResource.root(), DataResource.keyspace(KS), DataResource.allTables(KS),
         DataResource.table(KS, TBL), DataResource.table(KS, ISOLATED_TBL),
-        RoleResource.root(), RoleResource.role(ROLE_A), RoleResource.role(ROLE_B), RoleResource.role(USER)
+        RoleResource.root(), RoleResource.role(ROLE_A), RoleResource.role(ROLE_B), RoleResource.role(USER),
+        RoleResource.role(SU_ROLE)
     );
 
     @BeforeClass
@@ -112,6 +114,7 @@ public class AuthorizationStatefulTest extends CQLTester
         executeNet("CREATE ROLE IF NOT EXISTS " + ROLE_B + " WITH LOGIN = false");
         executeNet("CREATE TABLE IF NOT EXISTS " + KS + '.' + ISOLATED_TBL + " (id int PRIMARY KEY, val text)");
         executeNet("CREATE ROLE IF NOT EXISTS " + USER + " WITH LOGIN = true AND PASSWORD = '" + PASSWORD + '\'');
+        executeNet("CREATE ROLE IF NOT EXISTS " + SU_ROLE + " WITH SUPERUSER = true AND LOGIN = true AND PASSWORD = '" + PASSWORD + '\'');
     }
 
     @Test
@@ -149,7 +152,8 @@ public class AuthorizationStatefulTest extends CQLTester
     );
 
     private static final Gen<Gen<IResource>> ROLE_RESOURCE_MIXED = Gens.mixedDistribution(
-        RoleResource.root(), RoleResource.role(ROLE_A), RoleResource.role(ROLE_B), RoleResource.role(USER)
+        RoleResource.root(), RoleResource.role(ROLE_A), RoleResource.role(ROLE_B), RoleResource.role(USER),
+        RoleResource.role(SU_ROLE)
     );
     private static final Gen<Gen<Permission>> ROLE_PERMS_MIXED = Gens.mixedDistribution(
         Permission.ALTER, Permission.DROP, Permission.AUTHORIZE, Permission.DESCRIBE, Permission.PROXY
@@ -294,11 +298,22 @@ public class AuthorizationStatefulTest extends CQLTester
         IResource resource = state.roleResourcesGen.next(rs);
         String grantee = state.rolesGen.next(rs);
         String cql = String.format("GRANT %s ON %s TO %s;", perm.name(), formatTarget(resource), grantee);
+        boolean rejected = perm == Permission.PROXY
+                           && resource instanceof RoleResource
+                           && ((RoleResource) resource).hasParent()
+                           && state.model.isSuperuser(((RoleResource) resource).getRoleName());
 
-        return new Property.SimpleCommand<>(cql, s -> {
+        return new Property.SimpleCommand<>(cql + (rejected ? " (expect rejection)" : ""), s -> {
             useSuperUser();
-            executeAndValidateGrant(s, cql, grantee, perm, resource);
-            s.model.permissions.get(grantee).grant(perm, resource);
+            if (rejected)
+            {
+                assertRejected(cql);
+            }
+            else
+            {
+                executeAndValidateGrant(s, cql, grantee, perm, resource);
+                s.model.permissions.get(grantee).grant(perm, resource);
+            }
         });
     }
 
@@ -419,20 +434,17 @@ public class AuthorizationStatefulTest extends CQLTester
 
     private void assertProxyExecution(AuthModel model, String caller, String target, DataResource targetTbl)
     {
-        boolean canProxy = caller.equals(target)
-                           || (LOGIN_ROLES.contains(target)
-                               && model.expectedPermissions(caller, RoleResource.role(target)).contains(Permission.PROXY));
-        if (!canProxy)
+        if (!model.canProxy(caller, target))
         {
             try
             {
                 useUser(caller, PASSWORD);
                 executeQuery("SELECT val FROM " + KS + '.' + TBL + " WHERE id = 1", target);
-                fail(String.format("Expected UnauthorizedException because %s cannot proxy as %s", caller, target));
+                fail(String.format("Expected UnauthorizedException or InvalidQueryException because %s cannot proxy as %s", caller, target));
             }
-            catch (UnauthorizedException expected)
+            catch (UnauthorizedException | InvalidQueryException expected)
             {
-                // Expected rejection from proxy execution authorization
+                // Expected rejection from proxy execution authorization or proxy_superuser_enabled guardrail
             }
             finally
             {
@@ -596,10 +608,30 @@ public class AuthorizationStatefulTest extends CQLTester
         final RoleGraphModel roles = new RoleGraphModel();
         final Map<String, PermissionsModel> permissions = Map.of(USER, new PermissionsModel(),
                                                                  ROLE_A, new PermissionsModel(),
-                                                                 ROLE_B, new PermissionsModel());
+                                                                 ROLE_B, new PermissionsModel(),
+                                                                 SU_ROLE, new PermissionsModel());
+
+        boolean isSuperuser(String role)
+        {
+            return roles.expectedInheritedRoles(role).contains(RoleResource.role(SU_ROLE));
+        }
+
+        boolean canProxy(String caller, String target)
+        {
+            if (!LOGIN_ROLES.contains(target))
+                return false;
+            if (caller.equals(target) || isSuperuser(caller))
+                return true;
+            if (isSuperuser(target))
+                return false;
+            return expectedPermissions(caller, RoleResource.role(target)).contains(Permission.PROXY);
+        }
 
         Set<Permission> expectedPermissions(String user, IResource res)
         {
+            if (isSuperuser(user))
+                return res.applicablePermissions();
+
             Set<Permission> expected = EnumSet.noneOf(Permission.class);
             for (RoleResource r : roles.expectedInheritedRoles(user))
                 expected.addAll(permissions.get(r.getRoleName()).expectedPermissions(res));
