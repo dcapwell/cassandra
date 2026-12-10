@@ -436,6 +436,41 @@ See also: xref:cassandra:developing/cql/security.adoc#grant-permission[`GRANT PE
 xref:cassandra:developing/cql/security.adoc#grant-all[`GRANT ALL`] and
 xref:cassandra:developing/cql/security.adoc#revoke-permission[`REVOKE PERMISSION`].
 
+=== Proxy Execution
+
+A role with the `PROXY` permission can execute individual CQL requests on
+behalf of another role via the `ProxyExecute` custom payload.
+
+* `GRANT ALL PERMISSIONS` (both `ON ALL ROLES` and `ON ROLE <role>`, whether
+  the target is a superuser or not) does not grant `PROXY`; `PROXY` must
+  always be granted explicitly.
+* `REVOKE ALL PERMISSIONS` (both `ON ALL ROLES` and `ON ROLE <role>`) revokes
+  `PROXY` if it was previously granted.
+* `GRANT PROXY ON ALL ROLES` excludes any target role with effective superuser
+  status — whether direct (`SUPERUSER = true`) or inherited via role
+  membership (for example, `GRANT su_group TO alice`).
+* Explicit `PROXY ON ROLE <target>` grants are inherited through normal role
+  membership (for example, granting `PROXY ON ROLE <su>` to a `LOGIN = false`
+  group role and granting that group role to a login role authorizes that
+  login role to proxy as `<su>`, provided `proxy_superuser_enabled` is `true`).
+
+Proxying as an effective superuser target is blocked by default via the
+`proxy_superuser_enabled` guardrail in `cassandra.yaml` (default `false`):
+
+* When `proxy_superuser_enabled` is `false`, `GRANT PROXY ON ROLE <target>`
+  is rejected for all callers (including superusers) whenever `<target>` has
+  effective superuser status.
+* At `ProxyExecute` time, `proxy_superuser_enabled` is enforced for
+  non-superuser callers whenever `<target>` has effective superuser status
+  (including when `<target>` gained superuser status after `PROXY` was granted
+  via `ALTER ROLE` or `GRANT <su_role> TO <target>`).
+* For a non-superuser caller to proxy as an effective superuser target,
+  operators must set `proxy_superuser_enabled: true` in `cassandra.yaml` and
+  grant an explicit `PROXY ON ROLE <target>` permission.
+* Superuser callers bypass permission checks and the `proxy_superuser_enabled`
+  guardrail at `ProxyExecute` time and can proxy as any login-capable role
+  without an explicit `PROXY` grant.
+
 == Password generation and validation
 
 If you are interested into the application of a certain security policy for password strength for

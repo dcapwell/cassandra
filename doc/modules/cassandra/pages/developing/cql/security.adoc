@@ -580,9 +580,9 @@ and use of any function in keyspace in `CREATE AGGREGATE`
 
 |`SELECT_MASKED` | `TABLE` | `SELECT` restricting masked columns on the specified table
 
-|`PROXY` | `ALL ROLES` | Execute requests on behalf of any non-superuser role. Superuser roles are excluded and require an explicit `GRANT PROXY ON ROLE <target>`
+|`PROXY` | `ALL ROLES` | Execute requests on behalf of any non-superuser role. Target roles with effective superuser status (direct `SUPERUSER = true` or inherited via role membership) are excluded and require `proxy_superuser_enabled: true` and an explicit `GRANT PROXY ON ROLE <target>`
 
-|`PROXY` | `ROLE` | Execute requests on behalf of the specified role
+|`PROXY` | `ROLE` | Execute requests on behalf of the specified role. Target roles with effective superuser status (direct or inherited) require `proxy_superuser_enabled: true`
 |===
 
 [[grant-permission-statement]]
@@ -680,7 +680,8 @@ This command grants any user with the `user_name` role permission to execute
 When the `GRANT ALL` form is used, the appropriate set of permissions is
 determined automatically based on the target resource.
 
-`GRANT ALL` excludes `PROXY`. On a role resource (`ALL ROLES` or `ROLE`),
+`GRANT ALL` (`GRANT ALL PERMISSIONS`) excludes `PROXY`. On a role resource
+(`ALL ROLES` or `ROLE`), whether or not the target is a superuser,
 `GRANT ALL` grants every applicable permission except `PROXY`. To grant
 `PROXY`, name it explicitly with `GRANT PROXY ON ALL ROLES TO <role>` or
 `GRANT PROXY ON ROLE <target> TO <role>`.
@@ -694,6 +695,34 @@ identified as), is automatically granted all applicable permissions on
 the new resource, except `PROXY`. `CREATE ROLE` grants `ALTER`, `DROP`,
 `AUTHORIZE`, and `DESCRIBE` on the new role to its creator, but does not
 grant `PROXY`.
+
+==== PROXY Permission
+
+The `PROXY` permission authorizes a role to execute requests on behalf of
+another role using the `ProxyExecute` custom payload:
+
+* `GRANT PROXY ON ALL ROLES` excludes any target role with effective superuser
+  status — whether direct (`SUPERUSER = true`) or inherited via role
+  membership (for example, `GRANT su_group TO alice`).
+* Proxying as an effective superuser target is controlled by the
+  `proxy_superuser_enabled` guardrail in `cassandra.yaml` (default `false`):
+** When `proxy_superuser_enabled` is `false`, `GRANT PROXY ON ROLE <target>`
+   is rejected for all callers (including superusers) whenever `<target>` has
+   effective superuser status.
+** At `ProxyExecute` time, `proxy_superuser_enabled` is enforced for
+   non-superuser callers whenever `<target>` has effective superuser status,
+   including if `<target>` gained superuser status after `PROXY` was granted
+   (via `ALTER ROLE` or `GRANT <su_role> TO <target>`).
+** For a non-superuser caller to proxy as an effective superuser target,
+   `proxy_superuser_enabled` must be `true` and the caller must hold an
+   explicit `PROXY ON ROLE <target>` grant.
+** Superuser callers bypass permission checks and the
+   `proxy_superuser_enabled` guardrail at `ProxyExecute` time, and can proxy
+   as any login-capable role without an explicit `PROXY` grant.
+* Explicit `PROXY ON ROLE <target>` grants are inherited through normal role
+  membership. For example, granting `PROXY ON ROLE <su>` to a `LOGIN = false`
+  group role and granting that group role to a login role authorizes that
+  login role to proxy as `<su>`, provided `proxy_superuser_enabled` is `true`.
 
 [[revoke-permission-statement]]
 === REVOKE PERMISSION
@@ -713,7 +742,8 @@ For example:
 include::cassandra:example$CQL/revoke_perm.cql[]
 ----
 
-Unlike `GRANT ALL`, `REVOKE ALL` revokes `PROXY` on role resources.
+Unlike `GRANT ALL`, `REVOKE ALL` (`REVOKE ALL PERMISSIONS`) revokes `PROXY`
+on role resources (`ALL ROLES` or `ROLE`) if it was previously granted.
 Because `GRANT ALL` excludes `PROXY` while `REVOKE ALL` includes it,
 the two statements are not symmetric for `PROXY`. On `REVOKE ALL`,
 Cassandra removes `PROXY` only if the caller also holds `PROXY` on the

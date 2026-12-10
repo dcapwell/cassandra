@@ -52,7 +52,7 @@ This CEP proposes adding **proxy execution** support to Apache Cassandra: a mech
 - Capture both the proxy identity and the effective user in **audit logging**.
 - Expose basic **metrics** for proxy execution (request counts, authorization failures).
 - Require **no protocol version bump** — use the existing custom payload mechanism in the native protocol.
-- Require **no configuration changes** — the feature is gated entirely by the permission system. No `cassandra.yaml` opt-in required.
+- Require **no configuration changes for non-superuser proxying** — gated by the `PROXY` permission. Proxying as a superuser is blocked by default by the `proxy_superuser_enabled` guardrail (`false` in `cassandra.yaml`) and requires explicit opt-in (`proxy_superuser_enabled: true`).
 
 ### Non-Goals
 
@@ -89,9 +89,9 @@ REVOKE PROXY ON ROLE alice FROM proxy_svc;
 LIST ALL PERMISSIONS OF proxy_svc;
 ```
 
-Unlike `ALTER`, `DROP`, `AUTHORIZE`, and `DESCRIBE` on the `ROLE` resource, `PROXY` must be granted explicitly by name with `GRANT PROXY ON ALL ROLES TO <role>` or `GRANT PROXY ON ROLE <target> TO <role>`. `GRANT ALL` excludes `PROXY`, granting every other applicable permission on the role resource. `CREATE ROLE` also excludes `PROXY` from automatic creator grants; the creator still receives `ALTER`, `DROP`, `AUTHORIZE`, and `DESCRIBE` on the new role. `REVOKE ALL` does revoke `PROXY`, so `GRANT ALL` and `REVOKE ALL` are not symmetric for `PROXY`. On `REVOKE ALL`, Cassandra removes `PROXY` only if the caller holds `PROXY` on the same resource. Superusers always satisfy this check, while non-superusers without `PROXY` revoke the other permissions and leave `PROXY` intact. `LIST ALL PERMISSIONS OF <role>` includes `PROXY` grants, and `LIST PROXY [PERMISSION] [ON <resource>] [OF <role>] [NORECURSIVE]` filters for `PROXY` grants only.
+Unlike `ALTER`, `DROP`, `AUTHORIZE`, and `DESCRIBE` on the `ROLE` resource, `PROXY` must be granted explicitly by name with `GRANT PROXY ON ALL ROLES TO <role>` or `GRANT PROXY ON ROLE <target> TO <role>`. `GRANT ALL` (`GRANT ALL PERMISSIONS`) on `ALL ROLES` or `ROLE <role>` — whether the target is a superuser or not — excludes `PROXY`, granting every other applicable permission on the role resource. `CREATE ROLE` also excludes `PROXY` from automatic creator grants; the creator still receives `ALTER`, `DROP`, `AUTHORIZE`, and `DESCRIBE` on the new role. `REVOKE ALL` (`REVOKE ALL PERMISSIONS`) on `ALL ROLES` or `ROLE <role>` does revoke `PROXY` if it was previously granted, so `GRANT ALL` and `REVOKE ALL` are not symmetric for `PROXY`. On `REVOKE ALL`, Cassandra removes `PROXY` only if the caller holds `PROXY` on the same resource. Superusers always satisfy this check, while non-superusers without `PROXY` revoke the other permissions and leave `PROXY` intact. `LIST ALL PERMISSIONS OF <role>` includes `PROXY` grants, and `LIST PROXY [PERMISSION] [ON <resource>] [OF <role>] [NORECURSIVE]` filters for `PROXY` grants only.
 
-The hierarchical semantics work naturally: granting on `ALL ROLES` allows proxying to any **non-superuser** role; granting on a specific `ROLE` restricts to that target only. Superuser targets are excluded from `ALL ROLES` and require an explicit per-role grant.
+The hierarchical semantics work naturally: granting on `ALL ROLES` allows proxying to any **non-superuser** role; granting on a specific `ROLE` restricts to that target only. Any target role with **effective superuser status** — whether direct (`SUPERUSER = true`) or inherited via role membership (e.g., `GRANT su_group TO alice`) — is excluded from `ALL ROLES` and requires both `proxy_superuser_enabled: true` and an explicit per-role `PROXY ON ROLE <target>` grant. Explicit per-role `PROXY ON ROLE <target>` grants are inherited through normal role membership (e.g., granting `PROXY ON ROLE <su>` to a `LOGIN = false` group role and granting that group role to a login role authorizes that login role to proxy as `<su>`, provided `proxy_superuser_enabled` is `true`).
 
 ### Request Flow
 
@@ -112,7 +112,7 @@ Cassandra processes the request as follows:
 
 1. **Authentication** — The connection is authenticated as `P1` (standard auth flow, unchanged).
 2. **Proxy payload detection** — The request handler checks for `ProxyExecute` in the custom payload.
-3. **Proxy authorization** — Cassandra checks: does `P1` have `PROXY` permission on `ROLE U1`? If not, return `Unauthorized` error. If `U1` is a superuser, an `ALL ROLES` grant is **not** sufficient — an explicit `PROXY ON ROLE U1` grant is required.
+3. **Proxy authorization** — If `P1` is a superuser, it bypasses permission checks and the `proxy_superuser_enabled` guardrail at `ProxyExecute` time (it can proxy as any login-capable role without an explicit `PROXY` grant). Otherwise, Cassandra checks whether `P1` has `PROXY` permission on `ROLE U1`; if not, return `Unauthorized`. If `U1` has effective superuser status (direct or inherited via role membership), `proxy_superuser_enabled` must be `true` AND `P1` must hold an explicit `PROXY ON ROLE U1` grant (directly or inherited via role membership) — an `ALL ROLES` grant is **not** sufficient.
 4. **Target role validation** — Cassandra checks: does role `U1` exist? If not, return an error.
 5. **Operation authorization** — Cassandra checks: does `U1` have permission for the requested operation (e.g., `SELECT` on the target table)? If not, return `Unauthorized` error.
 6. **Execution** — The request executes normally.
@@ -164,30 +164,35 @@ To maintain operational visibility the connection based metrics should have a fa
 | Condition | Error | Code |
 |-----------|-------|------|
 | `P1` lacks `PROXY` permission on target role | `Unauthorized: Role 'P1' is not authorized to proxy as 'U1'` | `0x2100` |
-| Target role is a superuser and `P1` holds only an `ALL ROLES` grant (no explicit per-role grant) | `Unauthorized: Role 'P1' is not authorized to proxy as 'U1'` | `0x2100` |
+| Target role has effective superuser status (direct or inherited) and `P1` holds only an `ALL ROLES` grant (no explicit per-role grant) | `Unauthorized: Role 'P1' is not authorized to proxy as 'U1'` | `0x2100` |
+| `proxy_superuser_enabled` is `false` and a caller runs `GRANT PROXY ON ROLE <target>` or a non-superuser runs `ProxyExecute` against an effective superuser target | Guardrail violation (`InvalidRequest`) / `Unauthorized` | — / `0x2100` |
 | Target role does not exist | `Unauthorized: Role 'U1' does not exist` | `0x2100` |
 | Target user lacks permission for operation | `Unauthorized: U1 does not have permission to ...` | `0x2100` |
 
-All errors use the standard `Unauthorized` error code (`0x2100`) consistent with existing permission failures. The error messages distinguish between proxy authorization failure and operation authorization failure.
+Authorization errors use the standard `Unauthorized` error code (`0x2100`) consistent with existing permission failures. The error messages distinguish between proxy authorization failure and operation authorization failure.
 
 ### Superuser Handling
 
-- **Superuser as proxy role** — Superusers bypass all permission checks (existing behavior). A superuser role does not need an explicit `PROXY` grant to use `ProxyExecute`.
-- **Superuser as target role** — Proxying to a superuser role is allowed, but only via an **explicit** per-role grant. `GRANT PROXY ON ALL ROLES` deliberately **excludes** superuser roles: an `ALL ROLES` grant never authorizes proxying as a superuser. To proxy as a superuser, the target must be named explicitly — e.g., `GRANT PROXY ON ROLE cassandra TO P1` — after which requests with `ProxyExecute: cassandra` execute with superuser privileges. This is intentional: it prevents a broad `ALL ROLES` grant from silently conferring superuser-level access.
+- **`proxy_superuser_enabled` guardrail** — Controlled by `proxy_superuser_enabled` in `cassandra.yaml` (default `false`), which blocks proxying as a superuser by default (opt-in by setting `proxy_superuser_enabled: true`).
+  - Enforced for **all** callers (including superusers) at `GRANT PROXY ON ROLE <target>` time whenever `<target>` has effective superuser status (direct `SUPERUSER = true` or inherited via role membership).
+  - Enforced at `ProxyExecute` time for non-superuser callers whenever `<target>` has effective superuser status (for example, if `PROXY ON ROLE <target>` was granted before `<target>` later gained superuser status via `ALTER ROLE` or `GRANT <su_role> TO <target>`).
+- **Superuser as proxy role (caller)** — At `ProxyExecute` time, superuser callers bypass permission checks and the `proxy_superuser_enabled` guardrail. A superuser role can proxy as any login-capable role without an explicit `PROXY` grant. (At `GRANT PROXY ON ROLE <target>` time, superuser callers are still subject to `proxy_superuser_enabled`.)
+- **Superuser as target role** — `GRANT PROXY ON ALL ROLES` excludes any target role with **effective superuser status** — whether direct (`SUPERUSER = true`) or inherited via role membership (e.g., `GRANT su_group TO alice`). For a non-superuser caller to proxy as an effective superuser target, `proxy_superuser_enabled` must be `true` **and** the caller must hold an explicit `PROXY ON ROLE <target>` grant.
+- **Role inheritance of explicit `PROXY` grants** — Explicit per-role `PROXY ON ROLE <target>` grants are inherited through normal role membership. For example, granting `PROXY ON ROLE <su>` to a `LOGIN = false` group role and granting that group role to a login role authorizes that login role to proxy as `<su>`, provided `proxy_superuser_enabled` is `true`.
 
-The check at request time is therefore:
+The check at `ProxyExecute` time is therefore:
 
-1. If the target role is **not** a superuser, either `PROXY ON ALL ROLES` or `PROXY ON ROLE <target>` authorizes the request.
-2. If the target role **is** a superuser, only `PROXY ON ROLE <target>` authorizes the request. An `ALL ROLES` grant alone results in `Unauthorized`.
+1. If the caller is a superuser, permission checks and `proxy_superuser_enabled` are bypassed (target must still be a valid login-capable role).
+2. If the target role does **not** have effective superuser status, either `PROXY ON ALL ROLES` or `PROXY ON ROLE <target>` authorizes the request.
+3. If the target role **does** have effective superuser status (direct or inherited), `proxy_superuser_enabled` must be `true` **and** the caller must hold an explicit `PROXY ON ROLE <target>` grant (directly or via role membership). An `ALL ROLES` grant alone results in `Unauthorized`.
 
-> **Implementation Note:** To prevent granting proxy on a superuser role by mistake a guardrail *must* exist that defaults to blocking this case.  If a user wants this ability they must change the node's configurations and have permissions to create roles.
-> **Security Note:** Because `GRANT PROXY ON ALL ROLES` excludes superusers, a proxy with that broad grant cannot escalate to superuser privileges by naming an arbitrary superuser role. Superuser proxy access is only ever granted explicitly and per-role, keeping the escalation path auditable and intentional:
+> **Security Note:** Because `proxy_superuser_enabled` defaults to `false` and `GRANT PROXY ON ALL ROLES` excludes effective superusers, a proxy with a broad `ALL ROLES` grant cannot escalate to superuser privileges by naming an arbitrary superuser role. Superuser proxy access requires explicit operator opt-in in `cassandra.yaml` plus an explicit per-role grant, keeping the escalation path auditable and intentional:
 
 > ```sql
-> -- ALL ROLES covers every non-superuser role, but NOT superusers:
+> -- ALL ROLES covers every non-superuser role, but NOT effective superusers:
 > GRANT PROXY ON ALL ROLES TO proxy_svc;
 >
-> -- To allow proxying as a superuser, grant it explicitly by name:
+> -- Requires proxy_superuser_enabled: true in cassandra.yaml:
 > GRANT PROXY ON ROLE cassandra TO proxy_svc;
 > ```
 
@@ -230,9 +235,8 @@ Two new metrics under the `Client` metric group:
 
 ### Configuration
 
-No new configuration is required. The feature is gated entirely by the permission system:
-- Until `GRANT PROXY` is issued to a role, no proxy execution is possible.
-- There is no `cassandra.yaml` flag to enable/disable proxy support.
+- Proxying as non-superuser roles requires no configuration changes and is gated by the `PROXY` permission — until `GRANT PROXY` is issued to a role, no non-superuser proxy execution is possible.
+- Proxying as an effective superuser target is gated by the `proxy_superuser_enabled` guardrail in `cassandra.yaml`, which defaults to `false`. Operators who want to allow `GRANT PROXY ON ROLE <su>` and non-superuser `ProxyExecute` as effective superuser roles must explicitly set `proxy_superuser_enabled: true`.
 
 ### Migration
 
@@ -256,7 +260,7 @@ REVOKE PROXY ON ALL ROLES FROM proxy_svc;
 
 ## Compatibility, Deprecation, and Migration Plan
 
-- **Fully backward compatible** — No existing behavior changes. No new tables, no schema migrations, no config file changes.
+- **Fully backward compatible** — No existing behavior changes. No new tables, no schema migrations, and no required config file changes (`proxy_superuser_enabled` defaults to `false`).
 - **Native protocol compatible** — Custom payloads are already supported in protocol v4+. No version bump.
 - **Driver compatible** — All existing CQL drivers support custom payloads. No driver changes are required to use this feature (applications set the payload directly).
 - **DSE compatible** — The `ProxyExecute` custom payload key matches DSE's convention, enabling ecosystem tooling compatibility.
