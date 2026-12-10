@@ -213,6 +213,15 @@ public final class Guardrails implements GuardrailsMBean
                    "Bulk loading of SSTables").throwOnNullClientState(true);
 
     /**
+     * Guardrail disabling proxying as a superuser role
+     */
+    public static final EnableFlag proxySuperuserEnabled =
+    (EnableFlag) new EnableFlag("proxy_superuser_enabled",
+                   "Proxying as a superuser role is disabled by default.",
+                   state -> CONFIG_PROVIDER.getOrCreate(state).getProxySuperuserEnabled(),
+                   "Proxying as a superuser role").throwOnNullClientState(true);
+
+    /**
      * Guardrail disabling user's ability to turn off compression
      */
     public static final EnableFlag uncompressedTablesEnabled =
@@ -1153,6 +1162,18 @@ public final class Guardrails implements GuardrailsMBean
     public void setBulkLoadEnabled(boolean enabled)
     {
         DEFAULT_CONFIG.setBulkLoadEnabled(enabled);
+    }
+
+    @Override
+    public boolean getProxySuperuserEnabled()
+    {
+        return DEFAULT_CONFIG.getProxySuperuserEnabled();
+    }
+
+    @Override
+    public void setProxySuperuserEnabled(boolean enabled)
+    {
+        DEFAULT_CONFIG.setProxySuperuserEnabled(enabled);
     }
 
     @Override

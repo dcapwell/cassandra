@@ -84,7 +84,6 @@ public class ProxyExecutionTest extends CQLTester
         executeNet(format("GRANT SELECT ON TABLE %s TO alice", table));
         executeNet(format("GRANT PROXY ON ROLE alice TO %s", PROXY_ROLE));
         executeNet(format("GRANT PROXY ON ROLE bob TO %s", PROXY_ROLE));
-        executeNet(format("GRANT PROXY ON ROLE su TO %s", PROXY_ROLE));
     }
 
     @Test

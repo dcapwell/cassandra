@@ -24,6 +24,7 @@ import java.util.EnumSet;
 import java.util.stream.Collectors;
 
 import com.datastax.driver.core.ResultSet;
+import com.datastax.driver.core.exceptions.InvalidQueryException;
 import com.datastax.driver.core.exceptions.UnauthorizedException;
 import com.google.common.collect.Sets;
 
@@ -33,6 +34,7 @@ import org.junit.Test;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.cql3.CQLTester;
+import org.apache.cassandra.db.guardrails.Guardrails;
 
 import static java.lang.String.format;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -45,6 +47,9 @@ public class ProxyPermissionTest extends CQLTester
     private static final String TARGET = "target";
     private static final String CREATOR = "creator";
     private static final String CHILD = "child";
+    private static final String SU_TARGET = "su_target";
+    private static final String SU_GROUP = "su_group";
+    private static final String INHERITED_SU = "inherited_su";
     private static final String PASSWORD = "secret";
 
     @BeforeClass
@@ -60,7 +65,7 @@ public class ProxyPermissionTest extends CQLTester
     public void beforeEachTest()
     {
         useSuperUser();
-        for (String role : new String[]{ PROXY, TARGET, CREATOR, CHILD })
+        for (String role : new String[]{ PROXY, TARGET, CREATOR, CHILD, SU_TARGET, SU_GROUP, INHERITED_SU })
             executeNet(format("DROP ROLE IF EXISTS %s", role));
 
         executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", PROXY, PASSWORD));
@@ -295,5 +300,53 @@ public class ProxyPermissionTest extends CQLTester
         executeNet(format("DROP ROLE %s", PROXY));
         executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", PROXY, PASSWORD));
         assertRowsNet(executeNet(format("LIST ALL PERMISSIONS OF %s", PROXY)));
+    }
+
+    @Test
+    public void testGrantProxyOnDirectSuperuserBlockedByDefault()
+    {
+        executeNet(format("CREATE ROLE %s WITH superuser = true AND login = true AND password = '%s'", SU_TARGET, PASSWORD));
+
+        assertThatThrownBy(() -> executeNet(format("GRANT PROXY ON ROLE %s TO %s", SU_TARGET, PROXY)))
+        .isInstanceOf(InvalidQueryException.class);
+
+        assertRowsNet(executeNet(format("LIST PROXY OF %s", PROXY)));
+    }
+
+    @Test
+    public void testGrantProxyOnInheritedSuperuserBlockedByDefault()
+    {
+        executeNet(format("CREATE ROLE %s WITH superuser = true AND login = false", SU_GROUP));
+        executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", INHERITED_SU, PASSWORD));
+        executeNet(format("GRANT %s TO %s", SU_GROUP, INHERITED_SU));
+
+        assertThatThrownBy(() -> executeNet(format("GRANT PROXY ON ROLE %s TO %s", INHERITED_SU, PROXY)))
+        .isInstanceOf(InvalidQueryException.class);
+
+        assertRowsNet(executeNet(format("LIST PROXY OF %s", PROXY)));
+    }
+
+    @Test
+    public void testGrantProxyOnSuperuserAllowedWhenGuardrailEnabled()
+    {
+        executeNet(format("CREATE ROLE %s WITH superuser = true AND login = true AND password = '%s'", SU_TARGET, PASSWORD));
+        executeNet(format("CREATE ROLE %s WITH superuser = true AND login = false", SU_GROUP));
+        executeNet(format("CREATE ROLE %s WITH login = true AND password = '%s'", INHERITED_SU, PASSWORD));
+        executeNet(format("GRANT %s TO %s", SU_GROUP, INHERITED_SU));
+
+        Guardrails.instance.setProxySuperuserEnabled(true);
+        try
+        {
+            executeNet(format("GRANT PROXY ON ROLE %s TO %s", SU_TARGET, PROXY));
+            executeNet(format("GRANT PROXY ON ROLE %s TO %s", INHERITED_SU, PROXY));
+
+            assertRowsNet(executeNet(format("LIST PROXY OF %s", PROXY)),
+                          row(PROXY, PROXY, format("<role %s>", INHERITED_SU), "PROXY"),
+                          row(PROXY, PROXY, format("<role %s>", SU_TARGET), "PROXY"));
+        }
+        finally
+        {
+            Guardrails.instance.setProxySuperuserEnabled(false);
+        }
     }
 }

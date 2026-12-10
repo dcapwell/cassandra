@@ -479,6 +479,20 @@ public class GuardrailsOptions implements GuardrailsConfig
     }
 
     @Override
+    public boolean getProxySuperuserEnabled()
+    {
+        return config.proxy_superuser_enabled;
+    }
+
+    public void setProxySuperuserEnabled(boolean enabled)
+    {
+        updatePropertyWithLogging("proxy_superuser_enabled",
+                                  enabled,
+                                  () -> config.proxy_superuser_enabled,
+                                  x -> config.proxy_superuser_enabled = x);
+    }
+
+    @Override
     public boolean getSecondaryIndexesEnabled()
     {
         return config.secondary_indexes_enabled;

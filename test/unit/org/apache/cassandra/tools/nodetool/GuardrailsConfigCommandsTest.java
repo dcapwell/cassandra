@@ -235,6 +235,7 @@ public class GuardrailsConfigCommandsTest extends CQLTester
     "non_partition_restricted_index_query_enabled     true\n"  +
     "prepared_statements_require_parameters_enabled   false\n"  +
     "prepared_statements_require_parameters_warned    true\n"  +
+    "proxy_superuser_enabled                          false\n" +
     "read_before_write_list_operations_enabled        true\n"  +
     "secondary_indexes_enabled                        true\n"  +
     "simplestrategy_enabled                           true\n"  +

@@ -199,6 +199,13 @@ public interface GuardrailsConfig
     boolean getBulkLoadEnabled();
 
     /**
+     * Returns whether proxying as a superuser role is allowed
+     *
+     * @return {@code true} if allowed, {@code false} otherwise.
+     */
+    boolean getProxySuperuserEnabled();
+
+    /**
      * @return The threshold to warn when a requested row page size exceeds the given number of rows.
      */
     int getPageSizeWarnThreshold();
